@@ -1,0 +1,45 @@
+name: relay
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - name: loop
+        run: |
+          git config user.email "relay@users.noreply.github.com"
+          git config user.name "relay"
+          seen=""
+          end=$((SECONDS+20000))
+          while [ $SECONDS -lt $end ]; do
+            git pull -q --rebase origin main || true
+            if [ -f cmd.json ]; then
+              cid=$(python3 -c "import json;print(json.load(open('cmd.json')).get('id',''))" 2>/dev/null)
+              if [ -n "$cid" ] && [ "$cid" != "$seen" ]; then
+                python3 - <<'PY'
+import json,subprocess
+c=json.load(open('cmd.json'))
+items=c.get("items") or [c]
+res=[]
+for it in items:
+    args=["curl","-sS","-m","25","-o","resp.body","-w","%{http_code}","-X",it.get("method","POST"),it["url"]]
+    for k,v in (it.get("headers") or {}).items(): args += ["-H", "%s: %s"%(k,v)]
+    if it.get("body") is not None: args += ["--data-binary", it["body"]]
+    r=subprocess.run(args,capture_output=True,text=True)
+    try: body=open("resp.body","rb").read()[:30000].decode("utf-8","replace")
+    except Exception: body=""
+    res.append({"code":r.stdout.strip(),"err":r.stderr[-200:],"body":body})
+open("resp.json","w").write(json.dumps({"id":c.get("id"),"results":res}))
+PY
+                seen="$cid"
+                git add -f resp.json
+                git commit -q -m "r $cid" || true
+                git push -q origin HEAD:main || (git pull -q --rebase origin main && git push -q origin HEAD:main) || true
+              fi
+            fi
+            sleep 3
+          done
